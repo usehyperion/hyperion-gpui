@@ -5,6 +5,7 @@ use gpui_kit::*;
 use crate::badge;
 use crate::chat::Chat;
 use crate::chat_view::ChatView;
+use crate::emote;
 use crate::irc::ServerMessage;
 use crate::session::{Session, SessionEvent};
 
@@ -20,6 +21,9 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         badge::load_global(false, cx).detach_and_log_err(cx);
+
+        let user_id = session.read(cx).credentials().user_id.clone();
+        emote::load_own(user_id, cx).detach_and_log_err(cx);
 
         let mut this = Self {
             _subscriptions: vec![cx.subscribe(&session, Self::on_session_event)],

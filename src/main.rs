@@ -18,6 +18,7 @@ mod chat_view;
 mod cheermote;
 mod color;
 mod command;
+mod completer;
 mod emote;
 mod gql;
 mod http;

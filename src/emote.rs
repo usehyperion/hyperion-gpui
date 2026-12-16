@@ -1,3 +1,13 @@
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use gpui_kit::{App, Global, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::cache::Cache;
+use crate::gql::Gql;
+
 /// An emote from a provider, attributed to it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Emote {
@@ -50,4 +60,77 @@ impl Emote {
             zero_width: false,
         }
     }
+}
+
+/// The Twitch emotes the logged in user can use in any channel, such as their
+/// subscriptions'.
+#[derive(Default)]
+pub struct OwnEmotes(pub Vec<Arc<Emote>>);
+
+impl Global for OwnEmotes {}
+
+#[derive(Serialize, Deserialize)]
+struct OwnEmote {
+    id: String,
+    text: String,
+}
+
+/// Loads the user's own emotes, from the cache while they're fresh.
+pub fn load_own(user_id: String, cx: &mut App) -> Task<Result<()>> {
+    let gql = cx.global::<Gql>().clone();
+    let cache = cx.global::<Cache>().clone();
+
+    cx.spawn(async move |cx| {
+        let key = format!("emotes:own:{user_id}");
+
+        cache
+            .revalidate(
+                &key,
+                || fetch_own(&gql, &user_id),
+                |emotes: Vec<OwnEmote>| {
+                    let emotes = emotes
+                        .iter()
+                        .map(|emote| Arc::new(Emote::twitch(&emote.id, &emote.text)))
+                        .collect();
+
+                    cx.update(|cx| cx.set_global(OwnEmotes(emotes)));
+                },
+            )
+            .await
+            .context("Failed to load your emotes")
+    })
+}
+
+async fn fetch_own(gql: &Gql, user_id: &str) -> Result<Vec<OwnEmote>> {
+    #[derive(Deserialize)]
+    struct Set {
+        emotes: Option<Vec<Option<OwnEmote>>>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct User {
+        emote_sets: Option<Vec<Option<Set>>>,
+    }
+
+    #[derive(Deserialize)]
+    struct Data {
+        user: Option<User>,
+    }
+
+    const QUERY: &str =
+        "query GetEmoteSets($id: ID!) { user(id: $id) { emoteSets { emotes { id text } } } }";
+
+    let data: Data = gql.query(QUERY, json!({ "id": user_id })).await?;
+
+    Ok(data
+        .user
+        .and_then(|user| user.emote_sets)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|set| set.emotes)
+        .flatten()
+        .flatten()
+        .collect())
 }

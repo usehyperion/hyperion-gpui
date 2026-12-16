@@ -242,7 +242,7 @@ fn render_emote(emote: &Emote, layers: &[Arc<Emote>], scale: f32) -> impl IntoEl
 }
 
 /// The smallest source dense enough for the display, or the densest one.
-fn emote_url(emote: &Emote, scale: f32) -> SharedString {
+pub fn emote_url(emote: &Emote, scale: f32) -> SharedString {
     emote
         .sources
         .iter()

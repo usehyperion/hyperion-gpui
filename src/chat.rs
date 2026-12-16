@@ -116,6 +116,8 @@ pub struct Chat {
     badges: Badges,
     emotes: HashMap<String, Arc<Emote>>,
     cheermotes: HashMap<String, Cheermote>,
+    /// The display names of the users seen chatting, by login.
+    pub chatters: HashMap<String, SharedString>,
     /// The messages sent from this app, oldest first, for the input to recall.
     pub sent: Vec<String>,
     _history: Task<()>,
@@ -161,6 +163,7 @@ impl Chat {
             badges: Badges::default(),
             emotes: HashMap::new(),
             cheermotes: HashMap::new(),
+            chatters: HashMap::new(),
             sent: Vec::new(),
             _history: history,
         }
@@ -178,6 +181,11 @@ impl Chat {
         &self.scroller
     }
 
+    /// The channel's emotes, from providers such as 7TV.
+    pub fn emotes(&self) -> impl Iterator<Item = &Arc<Emote>> {
+        self.emotes.values()
+    }
+
     /// The channel's own badges, which take precedence over global ones.
     pub fn badges(&self) -> &Badges {
         &self.badges
@@ -192,8 +200,19 @@ impl Chat {
         }
 
         if let ServerMessage::Privmsg(message) = message {
+            self.add_chatter(message);
+
             let message = ChatMessage::from_privmsg(message, self);
             self.push(message, cx);
+        }
+    }
+
+    fn add_chatter(&mut self, message: &PrivmsgMessage) {
+        let sender = &message.sender;
+
+        if !self.chatters.contains_key(&sender.login) {
+            self.chatters
+                .insert(sender.login.clone(), sender.name.clone().into());
         }
     }
 
@@ -223,7 +242,12 @@ impl Chat {
                 _ => None,
             })
             .take_while(|message| Some(message.message_id.as_str()) != received_since)
-            .map(|message| ChatMessage::from_privmsg(message, self))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|message| {
+                self.add_chatter(message);
+                ChatMessage::from_privmsg(message, self)
+            })
             .collect();
 
         let count = earlier.len();
