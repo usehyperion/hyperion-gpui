@@ -127,6 +127,21 @@ impl Cache {
         }
     }
 
+    pub async fn remove(&self, key: String) {
+        let conn = self.0.clone();
+
+        let result = smol::unblock(move || {
+            conn.lock()
+                .unwrap()
+                .execute("DELETE FROM cache WHERE key = ?1", [key])
+        })
+        .await;
+
+        if let Err(error) = result {
+            tracing::warn!(%error, "Failed to remove from the cache");
+        }
+    }
+
     /// Passes the cached data to `apply` at once. If there is none or it's
     /// older than an hour, fetches it again, caches it, and passes that too.
     pub async fn revalidate<T, F>(

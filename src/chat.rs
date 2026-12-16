@@ -37,6 +37,8 @@ pub struct ChatMessage {
     /// `None` when the author hasn't picked a color.
     pub color: Option<Hsla>,
     pub badges: Vec<IrcBadge>,
+    /// From the app rather than a user, such as a command's reply.
+    pub notice: bool,
     /// Sent with `/me`, which shows the whole message in the author's color.
     pub action: bool,
     pub nodes: Vec<Node>,
@@ -55,8 +57,29 @@ impl ChatMessage {
             author: author_name(&message.sender.name, &message.sender.login).into(),
             color: message.name_color.as_deref().and_then(color::parse_hex),
             badges: message.badges.clone(),
+            notice: false,
             action: message.is_action,
             nodes: parse::parse(&fragments, &message.emotes, resolver),
+        }
+    }
+}
+
+impl ChatMessage {
+    fn notice(text: &str, resolver: &impl Resolver) -> Self {
+        let fragments = [Fragment {
+            text,
+            marked: false,
+        }];
+
+        Self {
+            id: format!("notice-{:032x}", fastrand::u128(..)),
+            time: local_time(Timestamp::now().as_millisecond() as u64),
+            author: SharedString::default(),
+            color: None,
+            badges: Vec::new(),
+            notice: true,
+            action: false,
+            nodes: parse::parse(&fragments, &[], resolver),
         }
     }
 }
@@ -96,7 +119,6 @@ pub struct Chat {
     /// The messages sent from this app, oldest first, for the input to recall.
     pub sent: Vec<String>,
     _history: Task<()>,
-    _badges: Option<Task<()>>,
 }
 
 impl Resolver for Chat {
@@ -141,7 +163,6 @@ impl Chat {
             cheermotes: HashMap::new(),
             sent: Vec::new(),
             _history: history,
-            _badges: None,
         }
     }
 
@@ -167,18 +188,27 @@ impl Chat {
             && self.channel_id.is_none()
         {
             self.channel_id = Some(state.channel_id.clone());
-            self.load_badges(state.channel_id.clone(), cx);
+            self.load_badges(false, cx).detach_and_log_err(cx);
         }
 
         if let ServerMessage::Privmsg(message) = message {
             let message = ChatMessage::from_privmsg(message, self);
-
-            self.messages.push(message);
-            self.scroller
-                .update(cx, |scroller, cx| scroller.append(1, cx));
-            self.trim(cx);
-            cx.notify();
+            self.push(message, cx);
         }
+    }
+
+    /// Shows a message from the app, such as a command's reply.
+    pub fn notice(&mut self, text: &str, cx: &mut Context<Self>) {
+        let message = ChatMessage::notice(text, self);
+        self.push(message, cx);
+    }
+
+    fn push(&mut self, message: ChatMessage, cx: &mut Context<Self>) {
+        self.messages.push(message);
+        self.scroller
+            .update(cx, |scroller, cx| scroller.append(1, cx));
+        self.trim(cx);
+        cx.notify();
     }
 
     /// Puts messages sent before the chat was joined above the ones received
@@ -213,31 +243,39 @@ impl Chat {
         };
 
         let gql = cx.global::<Gql>().clone();
-        self.sent.push(text.clone());
 
         cx.background_spawn(async move { send_message(&gql, &channel_id, &text).await })
     }
 
-    fn load_badges(&mut self, channel_id: String, cx: &mut Context<Self>) {
+    /// Loads the channel's badges, from the cache unless `force`d.
+    pub fn load_badges(&self, force: bool, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(channel_id) = self.channel_id.clone() else {
+            return Task::ready(Err(anyhow!("Not connected to the channel yet.")));
+        };
+
         let gql = cx.global::<Gql>().clone();
         let cache = cx.global::<Cache>().clone();
 
-        self._badges = Some(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let key = format!("badges:{channel_id}");
+
+            if force {
+                cache.remove(key.clone()).await;
+            }
+
             let fetch = || badge::fetch_channel(&gql, &channel_id);
 
-            let loaded = cache.revalidate(&key, fetch, |badges: Vec<Badge>| {
-                this.update(cx, |this, cx| {
-                    this.badges = badges.into_iter().collect();
-                    cx.notify();
+            cache
+                .revalidate(&key, fetch, |badges: Vec<Badge>| {
+                    this.update(cx, |this, cx| {
+                        this.badges = badges.into_iter().collect();
+                        cx.notify();
+                    })
+                    .ok();
                 })
-                .ok();
-            });
-
-            if let Err(err) = loaded.await {
-                tracing::error!("Failed to load the badges of {channel_id}: {err:#}");
-            }
-        }));
+                .await
+                .with_context(|| format!("Failed to load the badges of {channel_id}"))
+        })
     }
 
     fn trim(&mut self, cx: &mut Context<Self>) {

@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
-use anyhow::Result;
-use gpui_kit::Global;
+use anyhow::{Context as _, Result};
+use gpui_kit::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::cache::Cache;
 use crate::gql::Gql;
 
 const BADGE_FIELDS: &str = "setID version title description imageURL(size: QUADRUPLE)";
@@ -50,7 +51,32 @@ pub struct GlobalBadges(pub Badges);
 
 impl Global for GlobalBadges {}
 
-pub async fn fetch_global(gql: &Gql) -> Result<Vec<Badge>> {
+/// Loads the global badges, from the cache unless `force`d.
+pub fn load_global(force: bool, cx: &mut App) -> Task<Result<()>> {
+    let gql = cx.global::<Gql>().clone();
+    let cache = cx.global::<Cache>().clone();
+
+    cx.spawn(async move |cx| {
+        const KEY: &str = "badges:global";
+
+        if force {
+            cache.remove(KEY.to_owned()).await;
+        }
+
+        cache
+            .revalidate(
+                KEY,
+                || fetch_global(&gql),
+                |badges: Vec<Badge>| {
+                    cx.update(|cx| cx.set_global(GlobalBadges(badges.into_iter().collect())));
+                },
+            )
+            .await
+            .context("Failed to load the global badges")
+    })
+}
+
+async fn fetch_global(gql: &Gql) -> Result<Vec<Badge>> {
     #[derive(Deserialize)]
     struct Data {
         badges: Option<Vec<Option<Badge>>>,

@@ -12,6 +12,7 @@ use crate::emote::Emote;
 use crate::message::parse::{Node, NodeKind};
 use crate::theme::Theme;
 use crate::ui::tooltip;
+use crate::workspace::Workspace;
 
 const TEXT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(20.);
@@ -24,8 +25,13 @@ pub struct ChatView {
 }
 
 impl ChatView {
-    pub fn new(chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| ChatInput::new(chat.clone(), window, cx));
+    pub fn new(
+        chat: Entity<Chat>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let input = cx.new(|cx| ChatInput::new(chat.clone(), workspace, window, cx));
 
         Self {
             _subscriptions: vec![
@@ -106,7 +112,13 @@ fn render_message<'a>(
         .items_start()
         .text_size(TEXT_SIZE)
         .line_height(LINE_HEIGHT)
-        .text_color(if message.action { color } else { theme.fg })
+        .text_color(if message.notice {
+            theme.fg_muted
+        } else if message.action {
+            color
+        } else {
+            theme.fg
+        })
         .when(message.action, |row| row.italic())
         .child(
             div()
@@ -120,9 +132,11 @@ fn render_message<'a>(
                 .enumerate()
                 .map(|(index, badge)| render_badge(message, index, badge)),
         )
-        .child(author)
-        .when(!message.action, |row| row.child(div().mr_1().child(":")))
-        .when(message.action, |row| row.child(div().mr_1()));
+        .when(!message.notice, |row| {
+            row.child(author)
+                .when(!message.action, |row| row.child(div().mr_1().child(":")))
+                .when(message.action, |row| row.child(div().mr_1()))
+        });
 
     for (index, node) in message.nodes.iter().enumerate() {
         row = row.children(render_node(message, index, node, theme, window));

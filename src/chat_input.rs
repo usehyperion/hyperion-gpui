@@ -5,7 +5,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::chat::Chat;
+use crate::command::{self, Target};
 use crate::theme::Theme;
+use crate::workspace::Workspace;
 
 /// Twitch drops anything longer.
 const MAX_LENGTH: usize = 500;
@@ -32,6 +34,7 @@ pub fn init(cx: &mut App) {
 
 pub struct ChatInput {
     chat: Entity<Chat>,
+    workspace: WeakEntity<Workspace>,
     input: Entity<TextareaState>,
     /// The message from `Chat::sent` being shown, while going through them.
     recalled: Option<usize>,
@@ -42,7 +45,12 @@ pub struct ChatInput {
 }
 
 impl ChatInput {
-    pub fn new(chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        chat: Entity<Chat>,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let placeholder = format!("Message {}", chat.read(cx).login());
 
         let input = cx.new(|cx| {
@@ -55,6 +63,7 @@ impl ChatInput {
         Self {
             _subscriptions: vec![cx.subscribe_in(&input, window, Self::on_input_event)],
             chat,
+            workspace,
             input,
             recalled: None,
             error: None,
@@ -104,13 +113,19 @@ impl ChatInput {
         }
 
         self.recalled = None;
+        self.chat.update(cx, |chat, _| chat.sent.push(text.clone()));
 
-        if text.starts_with('/') {
-            self.show_error("Commands aren't supported yet.", cx);
-            return;
-        }
+        let sent = match text.strip_prefix('/') {
+            Some(line) => {
+                let target = Target {
+                    chat: self.chat.clone(),
+                    workspace: self.workspace.clone(),
+                };
 
-        let sent = self.chat.update(cx, |chat, cx| chat.send(text, cx));
+                command::execute(line, &target, window, cx)
+            }
+            None => self.chat.update(cx, |chat, cx| chat.send(text, cx)),
+        };
 
         self._send = Some(cx.spawn(async move |this, cx| {
             if let Err(err) = sent.await {

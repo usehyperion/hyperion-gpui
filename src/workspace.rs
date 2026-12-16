@@ -2,11 +2,9 @@ use std::collections::HashMap;
 
 use gpui_kit::*;
 
-use crate::badge::{self, Badge, GlobalBadges};
-use crate::cache::Cache;
+use crate::badge;
 use crate::chat::Chat;
 use crate::chat_view::ChatView;
-use crate::gql::Gql;
 use crate::irc::ServerMessage;
 use crate::session::{Session, SessionEvent};
 
@@ -14,31 +12,17 @@ use crate::session::{Session, SessionEvent};
 pub struct Workspace {
     session: Entity<Session>,
     chats: HashMap<String, Entity<Chat>>,
-    active: Option<Entity<ChatView>>,
+    /// The login of the channel being shown, and its view.
+    active: Option<(String, Entity<ChatView>)>,
     _subscriptions: Vec<Subscription>,
-    _global_badges: Task<()>,
 }
 
 impl Workspace {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let gql = cx.global::<Gql>().clone();
-        let cache = cx.global::<Cache>().clone();
-
-        let global_badges = cx.spawn(async move |_, cx| {
-            let fetch = || badge::fetch_global(&gql);
-
-            let loaded = cache.revalidate("badges:global", fetch, |badges: Vec<Badge>| {
-                cx.update(|cx| cx.set_global(GlobalBadges(badges.into_iter().collect())));
-            });
-
-            if let Err(err) = loaded.await {
-                tracing::error!("Failed to load the global badges: {err:#}");
-            }
-        });
+        badge::load_global(false, cx).detach_and_log_err(cx);
 
         let mut this = Self {
             _subscriptions: vec![cx.subscribe(&session, Self::on_session_event)],
-            _global_badges: global_badges,
             session,
             chats: HashMap::new(),
             active: None,
@@ -46,15 +30,54 @@ impl Workspace {
 
         // TODO: remove once ui is added
         if let Ok(channels) = std::env::var("HYPERION_JOIN") {
-            for login in channels.split(',').map(str::trim).filter(|l| !l.is_empty()) {
-                this.join(login.to_lowercase(), window, cx);
+            let logins: Vec<String> = channels
+                .split(',')
+                .map(|login| login.trim().to_lowercase())
+                .filter(|login| !login.is_empty())
+                .collect();
+
+            for login in &logins {
+                this.join(login.clone(), cx);
+            }
+
+            if let Some(first) = logins.first() {
+                this.show(first, window, cx);
             }
         }
 
         this
     }
 
-    fn join(&mut self, login: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Joins the channel if needed and shows it.
+    pub fn open(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.join(login.to_owned(), cx);
+        self.show(login, window, cx);
+    }
+
+    /// Leaves the channel, showing another joined one if it was shown.
+    pub fn leave(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.remove(login).is_none() {
+            return;
+        }
+
+        self.session.read(cx).leave(login);
+
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active == login)
+        {
+            self.active = None;
+
+            if let Some(next) = self.chats.keys().next().cloned() {
+                self.show(&next, window, cx);
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn join(&mut self, login: String, cx: &mut Context<Self>) {
         if self.chats.contains_key(&login) {
             return;
         }
@@ -62,16 +85,28 @@ impl Workspace {
         self.session.read(cx).join(&login);
 
         let chat = cx.new(|cx| Chat::new(login.clone(), cx));
+        self.chats.insert(login, chat);
+        cx.notify();
+    }
 
-        if self.active.is_none() {
-            let chat = chat.clone();
-            let view = cx.new(|cx| ChatView::new(chat, window, cx));
+    fn show(&mut self, login: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get(login).cloned() else {
+            return;
+        };
 
-            view.focus_handle(cx).focus(window, cx);
-            self.active = Some(view);
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(active, _)| active == login)
+        {
+            return;
         }
 
-        self.chats.insert(login, chat);
+        let workspace = cx.weak_entity();
+        let view = cx.new(|cx| ChatView::new(chat, workspace, window, cx));
+
+        view.focus_handle(cx).focus(window, cx);
+        self.active = Some((login.to_owned(), view));
         cx.notify();
     }
 
@@ -101,6 +136,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().children(self.active.clone())
+        div()
+            .size_full()
+            .children(self.active.as_ref().map(|(_, view)| view.clone()))
     }
 }
