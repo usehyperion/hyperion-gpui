@@ -2,7 +2,7 @@ use std::f32::consts::SQRT_2;
 
 use gpui_kit::*;
 
-use crate::auth;
+use crate::auth::{self, Credentials};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize};
 
@@ -10,11 +10,15 @@ const LOGO_COLOR: u32 = 0xff6900;
 
 const SIGN_IN_ERROR: &str = "Could not complete sign in. Please try again.";
 
+pub struct LoggedIn(pub Credentials);
+
 pub struct LoginView {
     error: Option<SharedString>,
     login: Option<Task<()>>,
     _appearance: Subscription,
 }
+
+impl EventEmitter<LoggedIn> for LoginView {}
 
 impl LoginView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -43,8 +47,14 @@ impl LoginView {
             }
 
             this.update(cx, |this, cx| {
-                this.error = result.err().map(|_| SIGN_IN_ERROR.into());
                 this.login = None;
+
+                match result {
+                    Ok(Some(credentials)) => cx.emit(LoggedIn(credentials)),
+                    Ok(None) => {}
+                    Err(_) => this.error = Some(SIGN_IN_ERROR.into()),
+                }
+
                 cx.notify();
             })
             .ok();

@@ -16,3 +16,9 @@ serde = { version = "1.0.230", features = ["derive"] }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 reqwest = { version = "0.13", features = ["blocking", "json"] }
 dirs = "7.0.0"
+futures = "0.3"
+either = "1"
+thiserror = "2"
+rustc-hash = "2"
+rustls = "0.23"
+async-tungstenite = { version = "0.35", features = ["smol-runtime", "futures-rustls-native-certs"] }

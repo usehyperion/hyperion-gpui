@@ -2,13 +2,18 @@ use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
 
 use crate::assets::Assets;
-use crate::login::LoginView;
+use crate::root::Root;
 
 mod assets;
 mod auth;
+mod irc;
 mod login;
+mod pubsub;
+mod root;
+mod session;
 mod theme;
 mod ui;
+mod ws;
 
 fn init_tracing() {
     let filter = EnvFilter::try_from_default_env()
@@ -19,6 +24,10 @@ fn init_tracing() {
 
 fn main() {
     init_tracing();
+
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("Failed to install rustls crypto provider");
 
     application().with_assets(Assets).run(|cx| {
         gpui_kit::init(cx);
@@ -31,9 +40,7 @@ fn main() {
             ..Default::default()
         };
 
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| LoginView::new(window, cx))
-        })
-        .detach_and_log_err(cx);
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(window, cx)))
+            .detach_and_log_err(cx);
     })
 }

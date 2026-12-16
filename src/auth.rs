@@ -105,9 +105,27 @@ impl Render for LoginWindow {
     }
 }
 
+/// Who is logged in and the token their requests are made with.
+#[derive(Clone)]
+pub struct Credentials {
+    pub login: String,
+    pub user_id: String,
+    pub access_token: String,
+}
+
+impl Credentials {
+    fn new(validated: ValidatedToken, access_token: String) -> Self {
+        Self {
+            login: validated.login,
+            user_id: validated.user_id,
+            access_token,
+        }
+    }
+}
+
 /// The credentials kept on disk, in the shape Hyperion keeps them in the
 /// keyring.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TwitchAuth {
     access_token: String,
@@ -119,16 +137,37 @@ struct OpenLoginWindow(AnyWindowHandle);
 
 impl Global for OpenLoginWindow {}
 
-pub async fn log_in(host: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
+/// Reads the stored credentials and checks that Twitch still accepts them,
+/// blocking until it answers. Returns `None` if there are none or Twitch
+/// rejected them.
+pub fn restore() -> Result<Option<Credentials>> {
+    let auth: TwitchAuth = match fs::read(credentials_path()?) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
+
+    match validate(&auth.access_token)? {
+        Some(validated) => Ok(Some(Credentials::new(validated, auth.access_token))),
+        None => {
+            tracing::info!("Twitch rejected the stored access token");
+            Ok(None)
+        }
+    }
+}
+
+/// Resolves `None` if the user closed the login window without logging in.
+pub async fn log_in(host: AnyWindowHandle, cx: &mut AsyncApp) -> Result<Option<Credentials>> {
     let Some(access_token) = wait_for_auth_token(cx).await? else {
         tracing::info!("Login window closed without logging in");
-        return Ok(());
+        return Ok(None);
     };
 
     let validated = {
         let access_token = access_token.clone();
         cx.background_spawn(async move { validate(&access_token) })
             .await?
+            .context("Twitch rejected the access token")?
     };
 
     let mut auth = TwitchAuth {
@@ -149,7 +188,7 @@ pub async fn log_in(host: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
         Ok(integrity) => {
             auth.integrity = Some(integrity);
 
-            match store_credentials(auth, cx).await {
+            match store_credentials(auth.clone(), cx).await {
                 Ok(_) => tracing::info!("Stored integrity token"),
                 Err(err) => tracing::error!("Failed to store the integrity token: {err:#}"),
             }
@@ -157,7 +196,7 @@ pub async fn log_in(host: AnyWindowHandle, cx: &mut AsyncApp) -> Result<()> {
         Err(err) => tracing::warn!("Failed to fetch the integrity token: {err:#}"),
     }
 
-    Ok(())
+    Ok(Some(Credentials::new(validated, auth.access_token)))
 }
 
 pub fn focus_login_window(cx: &mut App) {
@@ -251,14 +290,19 @@ async fn store_credentials(auth: TwitchAuth, cx: &AsyncApp) -> Result<PathBuf> {
         .context("Failed to store the credentials")
 }
 
-fn write_credentials(auth: &TwitchAuth) -> Result<PathBuf> {
-    let dir = dirs::data_dir()
+fn credentials_path() -> Result<PathBuf> {
+    Ok(dirs::data_dir()
         .context("No data directory on this platform")?
-        .join(APP_ID);
+        .join(APP_ID)
+        .join("auth.json"))
+}
 
-    fs::create_dir_all(&dir)?;
+fn write_credentials(auth: &TwitchAuth) -> Result<PathBuf> {
+    let path = credentials_path()?;
 
-    let path = dir.join("auth.json");
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
 
@@ -272,7 +316,8 @@ fn write_credentials(auth: &TwitchAuth) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn validate(access_token: &str) -> Result<ValidatedToken> {
+/// Resolves `None` if Twitch rejected the token.
+fn validate(access_token: &str) -> Result<Option<ValidatedToken>> {
     let response = reqwest::blocking::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .build()?
@@ -282,13 +327,13 @@ fn validate(access_token: &str) -> Result<ValidatedToken> {
         .context("Couldn't reach Twitch to validate the access token")?;
 
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("Twitch rejected the access token");
+        return Ok(None);
     }
 
-    Ok(response.error_for_status()?.json()?)
+    Ok(Some(response.error_for_status()?.json()?))
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Integrity {
     token: String,
