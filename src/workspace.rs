@@ -65,7 +65,10 @@ impl Workspace {
 
         if self.active.is_none() {
             let chat = chat.clone();
-            self.active = Some(cx.new(|cx| ChatView::new(chat, window, cx)));
+            let view = cx.new(|cx| ChatView::new(chat, window, cx));
+
+            view.focus_handle(cx).focus(window, cx);
+            self.active = Some(view);
         }
 
         self.chats.insert(login, chat);

@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::badge::{Badge, GlobalBadges};
 use crate::chat::{Chat, ChatMessage};
+use crate::chat_input::ChatInput;
 use crate::color;
 use crate::emote::Emote;
 use crate::message::parse::{Node, NodeKind};
@@ -18,18 +19,28 @@ const BADGE_SIZE: Pixels = px(18.);
 
 pub struct ChatView {
     chat: Entity<Chat>,
+    input: Entity<ChatInput>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ChatView {
     pub fn new(chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| ChatInput::new(chat.clone(), window, cx));
+
         Self {
             _subscriptions: vec![
                 cx.observe(&chat, |_, _, cx| cx.notify()),
                 cx.observe_window_appearance(window, |_, _, cx| cx.notify()),
             ],
             chat,
+            input,
         }
+    }
+}
+
+impl Focusable for ChatView {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.input.focus_handle(cx)
     }
 }
 
@@ -39,7 +50,7 @@ impl Render for ChatView {
         let scroller = self.chat.read(cx).scroller().clone();
         let chat = self.chat.clone();
 
-        MessageScroller::new("chat", scroller, move |index, window, cx| {
+        let messages = MessageScroller::new("chat", scroller, move |index, window, cx| {
             let chat = chat.read(cx);
 
             let Some(message) = chat.messages().get(index) else {
@@ -59,7 +70,15 @@ impl Render for ChatView {
         .bg(theme.surface)
         .with_bottom_fade(theme.surface)
         // Rows pad themselves, by the message spacing
-        .with_row_style(StyleRefinement::default().p_0())
+        .with_row_style(StyleRefinement::default().p_0());
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.surface)
+            .child(div().flex_1().min_h_0().child(messages))
+            .child(self.input.clone())
     }
 }
 

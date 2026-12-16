@@ -4071,6 +4071,7 @@ dependencies = [
  "bytes",
  "dirs 7.0.0",
  "either",
+ "fastrand",
  "futures",
  "gpui-kit",
  "gpui-webview",

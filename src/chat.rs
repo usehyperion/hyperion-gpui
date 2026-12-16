@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use anyhow::{Context as _, Result, anyhow, bail};
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::badge::{self, Badge, Badges};
 use crate::cache::Cache;
@@ -91,6 +93,8 @@ pub struct Chat {
     badges: Badges,
     emotes: HashMap<String, Arc<Emote>>,
     cheermotes: HashMap<String, Cheermote>,
+    /// The messages sent from this app, oldest first, for the input to recall.
+    pub sent: Vec<String>,
     _history: Task<()>,
     _badges: Option<Task<()>>,
 }
@@ -135,6 +139,7 @@ impl Chat {
             badges: Badges::default(),
             emotes: HashMap::new(),
             cheermotes: HashMap::new(),
+            sent: Vec::new(),
             _history: history,
             _badges: None,
         }
@@ -200,6 +205,19 @@ impl Chat {
         cx.notify();
     }
 
+    /// Sends `text` as the logged in user. It shows up in chat once IRC
+    /// relays it back.
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let Some(channel_id) = self.channel_id.clone() else {
+            return Task::ready(Err(anyhow!("Not connected to the channel yet.")));
+        };
+
+        let gql = cx.global::<Gql>().clone();
+        self.sent.push(text.clone());
+
+        cx.background_spawn(async move { send_message(&gql, &channel_id, &text).await })
+    }
+
     fn load_badges(&mut self, channel_id: String, cx: &mut Context<Self>) {
         let gql = cx.global::<Gql>().clone();
         let cache = cx.global::<Cache>().clone();
@@ -253,6 +271,45 @@ async fn fetch_recent_messages(http: &Http, login: &str) -> anyhow::Result<Vec<S
         .filter_map(|line| irc::parse_line(line))
         .filter(irc::handled)
         .collect())
+}
+
+const SEND_MESSAGE: &str = "mutation SendMessage($input: SendChatMessageInput!) {
+    sent: sendChatMessage(input: $input) { dropReason message { id } }
+}";
+
+async fn send_message(gql: &Gql, channel_id: &str, text: &str) -> Result<()> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Sent {
+        drop_reason: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Data {
+        sent: Option<Sent>,
+    }
+
+    let variables = json!({
+        "input": {
+            "channelID": channel_id,
+            "message": text,
+            "nonce": format!("{:032x}", fastrand::u128(..)),
+        }
+    });
+
+    let data: Data = gql
+        .query(SEND_MESSAGE, variables)
+        .await
+        .inspect_err(|err| tracing::error!("Failed to send a message in {channel_id}: {err:#}"))
+        .context("Your message could not be sent.")?;
+
+    match data.sent.and_then(|sent| sent.drop_reason).as_deref() {
+        None => Ok(()),
+        Some("AUTOMOD_HELD") => {
+            bail!("Your message is being held for review by the moderators and has not been sent.")
+        }
+        Some(reason) => bail!("Your message was not sent: {reason}"),
+    }
 }
 
 #[cfg(test)]

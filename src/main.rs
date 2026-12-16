@@ -13,6 +13,7 @@ mod auth;
 mod badge;
 mod cache;
 mod chat;
+mod chat_input;
 mod chat_view;
 mod cheermote;
 mod color;
@@ -65,6 +66,7 @@ fn main() {
         .with_http_client(Arc::new(http.clone()))
         .run(|cx| {
             gpui_kit::init(cx);
+            chat_input::init(cx);
             cx.set_global(cache);
             cx.set_global(http);
 
