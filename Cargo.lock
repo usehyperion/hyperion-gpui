@@ -3755,6 +3755,7 @@ dependencies = [
  "gpui-kit",
  "gpui-webview",
  "gpui_platform",
+ "psl",
  "reqwest 0.13.5",
  "rustc-hash 2.1.5",
  "rustls",
@@ -3764,6 +3765,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "url",
  "wry",
 ]
 
@@ -5961,6 +5963,21 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "psl"
+version = "2.1.280"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "81994f2abe983e828d924803ec8acc3b2067d080b48315f7a636315b127075c4"
+dependencies = [
+ "psl-types",
+]
+
+[[package]]
+name = "psl-types"
+version = "2.0.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "33cb294fe86a74cbcf50d4445b37da762029549ebeea341421c7c70370f86cac"
 
 [[package]]
 name = "pxfm"

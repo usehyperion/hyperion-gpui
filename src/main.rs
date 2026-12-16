@@ -6,8 +6,11 @@ use crate::root::Root;
 
 mod assets;
 mod auth;
+mod cheermote;
+mod emote;
 mod irc;
 mod login;
+mod message;
 mod pubsub;
 mod root;
 mod session;

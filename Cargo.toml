@@ -22,3 +22,5 @@ thiserror = "2"
 rustc-hash = "2"
 rustls = "0.23"
 async-tungstenite = { version = "0.35", features = ["smol-runtime", "futures-rustls-native-certs"] }
+url = "2"
+psl = "2"

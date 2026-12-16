@@ -8,7 +8,7 @@ mod websocket;
 pub use client::IrcClient;
 pub use config::ClientConfig;
 use error::Error;
-pub use message::ServerMessage;
+pub use message::{Emote, ServerMessage};
 
 /// Whether the app handles `message`, so the rest are dropped before they
 /// reach it.
