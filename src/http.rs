@@ -37,18 +37,22 @@ impl Http {
         })
     }
 
+    /// For building requests, which have to be sent with [`run`].
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
     pub async fn get_json<T>(&self, url: String) -> Result<T>
     where
         T: DeserializeOwned + Send + 'static,
     {
-        let client = self.client.clone();
+        let request = self.client.get(url);
 
-        RUNTIME
-            .spawn(async move {
-                let response = client.get(url).send().await?.error_for_status()?;
-                Ok(response.json().await?)
-            })
-            .await?
+        run(async move {
+            let response = request.send().await?.error_for_status()?;
+            Ok(response.json().await?)
+        })
+        .await
     }
 }
 
@@ -73,23 +77,22 @@ impl HttpClient for Http {
                 Inner::AsyncReader(_) => bail!("Streamed request bodies aren't supported"),
             };
 
-            let (status, headers, bytes) = RUNTIME
-                .spawn(async move {
-                    let mut request = client
-                        .request(parts.method, parts.uri.to_string())
-                        .headers(parts.headers);
+            let (status, headers, bytes) = run(async move {
+                let mut request = client
+                    .request(parts.method, parts.uri.to_string())
+                    .headers(parts.headers);
 
-                    if let Some(body) = body {
-                        request = request.body(body);
-                    }
+                if let Some(body) = body {
+                    request = request.body(body);
+                }
 
-                    let response = request.send().await?;
-                    let status = response.status();
-                    let headers = response.headers().clone();
+                let response = request.send().await?;
+                let status = response.status();
+                let headers = response.headers().clone();
 
-                    anyhow::Ok((status, headers, response.bytes().await?))
-                })
-                .await??;
+                anyhow::Ok((status, headers, response.bytes().await?))
+            })
+            .await?;
 
             let mut response = Response::new(AsyncBody::from_bytes(bytes));
             *response.status_mut() = status;
@@ -99,4 +102,12 @@ impl HttpClient for Http {
         }
         .boxed()
     }
+}
+
+/// Runs `future` on the HTTP runtime, which every reqwest future needs.
+pub async fn run<T>(future: impl Future<Output = Result<T>> + Send + 'static) -> Result<T>
+where
+    T: Send + 'static,
+{
+    RUNTIME.spawn(future).await?
 }

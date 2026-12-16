@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use smol::channel::{self, Receiver, Sender};
 use wry::{PageLoadEvent, WebViewBuilder};
 
+use crate::http::{self, Http};
+
 const APP_ID: &str = "com.hyperion.gpui";
 
 /// The public client id Twitch uses.
@@ -24,8 +26,6 @@ const COOKIE_URL: &str = "https://twitch.tv";
 const INTEGRITY_PAGE_URL: &str = "https://www.twitch.tv/directory/following";
 
 const VALIDATE_URL: &str = "https://id.twitch.tv/oauth2/validate";
-
-const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long to wait for the integrity webview's page to load.
 const INTEGRITY_PAGE_LOAD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -137,17 +137,16 @@ struct OpenLoginWindow(AnyWindowHandle);
 
 impl Global for OpenLoginWindow {}
 
-/// Reads the stored credentials and checks that Twitch still accepts them,
-/// blocking until it answers. Returns `None` if there are none or Twitch
-/// rejected them.
-pub fn restore() -> Result<Option<Credentials>> {
-    let auth: TwitchAuth = match fs::read(credentials_path()?) {
+/// Reads the stored credentials and checks that Twitch still accepts them.
+/// Resolves `None` if there are none or Twitch rejected them.
+pub async fn restore(http: &Http) -> Result<Option<Credentials>> {
+    let auth: TwitchAuth = match smol::fs::read(credentials_path()?).await {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err.into()),
     };
 
-    match validate(&auth.access_token)? {
+    match validate(http, &auth.access_token).await? {
         Some(validated) => Ok(Some(Credentials::new(validated, auth.access_token))),
         None => {
             tracing::info!("Twitch rejected the stored access token");
@@ -163,12 +162,11 @@ pub async fn log_in(host: AnyWindowHandle, cx: &mut AsyncApp) -> Result<Option<C
         return Ok(None);
     };
 
-    let validated = {
-        let access_token = access_token.clone();
-        cx.background_spawn(async move { validate(&access_token) })
-            .await?
-            .context("Twitch rejected the access token")?
-    };
+    let http = cx.update(|cx| cx.global::<Http>().clone());
+
+    let validated = validate(&http, &access_token)
+        .await?
+        .context("Twitch rejected the access token")?;
 
     let mut auth = TwitchAuth {
         access_token,
@@ -317,20 +315,25 @@ fn write_credentials(auth: &TwitchAuth) -> Result<PathBuf> {
 }
 
 /// Resolves `None` if Twitch rejected the token.
-fn validate(access_token: &str) -> Result<Option<ValidatedToken>> {
-    let response = reqwest::blocking::Client::builder()
-        .timeout(HTTP_TIMEOUT)
-        .build()?
+async fn validate(http: &Http, access_token: &str) -> Result<Option<ValidatedToken>> {
+    let request = http
+        .client()
         .get(VALIDATE_URL)
-        .header("Authorization", format!("OAuth {access_token}"))
-        .send()
-        .context("Couldn't reach Twitch to validate the access token")?;
+        .header("Authorization", format!("OAuth {access_token}"));
 
-    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Ok(None);
-    }
+    http::run(async move {
+        let response = request
+            .send()
+            .await
+            .context("Couldn't reach Twitch to validate the access token")?;
 
-    Ok(Some(response.error_for_status()?.json()?))
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(None);
+        }
+
+        Ok(Some(response.error_for_status()?.json().await?))
+    })
+    .await
 }
 
 #[derive(Clone, Serialize, Deserialize)]

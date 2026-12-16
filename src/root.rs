@@ -1,6 +1,7 @@
 use gpui_kit::*;
 
 use crate::auth;
+use crate::http::Http;
 use crate::login::{LoggedIn, LoginView};
 use crate::session::Session;
 use crate::theme::Theme;
@@ -21,14 +22,13 @@ pub struct Root {
 
 impl Root {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let http = cx.global::<Http>().clone();
+
         let restore = cx.spawn_in(window, async move |this, cx| {
-            let credentials = cx
-                .background_spawn(async { auth::restore() })
-                .await
-                .unwrap_or_else(|err| {
-                    tracing::error!("Failed to restore the login: {err:#}");
-                    None
-                });
+            let credentials = auth::restore(&http).await.unwrap_or_else(|err| {
+                tracing::error!("Failed to restore the login: {err:#}");
+                None
+            });
 
             this.update_in(cx, |this, window, cx| match credentials {
                 Some(credentials) => this.start_session(credentials, window, cx),
