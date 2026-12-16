@@ -4,14 +4,17 @@ use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::badge::{Badge, GlobalBadges};
 use crate::chat::{Chat, ChatMessage};
 use crate::color;
 use crate::emote::Emote;
 use crate::message::parse::{Node, NodeKind};
 use crate::theme::Theme;
+use crate::ui::tooltip;
 
 const TEXT_SIZE: Pixels = px(14.);
 const LINE_HEIGHT: Pixels = px(20.);
+const BADGE_SIZE: Pixels = px(18.);
 
 pub struct ChatView {
     chat: Entity<Chat>,
@@ -37,10 +40,20 @@ impl Render for ChatView {
         let chat = self.chat.clone();
 
         MessageScroller::new("chat", scroller, move |index, window, cx| {
-            match chat.read(cx).messages().get(index) {
-                Some(message) => render_message(message, &theme, window).into_any_element(),
-                None => Empty.into_any_element(),
-            }
+            let chat = chat.read(cx);
+
+            let Some(message) = chat.messages().get(index) else {
+                return Empty.into_any_element();
+            };
+
+            let global = cx.try_global::<GlobalBadges>();
+            let badges = message.badges.iter().filter_map(|badge| {
+                chat.badges()
+                    .get(&badge.name, &badge.version)
+                    .or_else(|| global?.0.get(&badge.name, &badge.version))
+            });
+
+            render_message(message, badges, &theme, window).into_any_element()
         })
         .size_full()
         .bg(theme.surface)
@@ -50,7 +63,12 @@ impl Render for ChatView {
     }
 }
 
-fn render_message(message: &ChatMessage, theme: &Theme, window: &Window) -> impl IntoElement {
+fn render_message<'a>(
+    message: &ChatMessage,
+    badges: impl Iterator<Item = &'a Badge>,
+    theme: &Theme,
+    window: &Window,
+) -> impl IntoElement {
     let color = message
         .color
         .map_or(theme.fg, |color| color::readable(color, theme.surface));
@@ -78,6 +96,11 @@ fn render_message(message: &ChatMessage, theme: &Theme, window: &Window) -> impl
                 .text_color(theme.fg_muted)
                 .child(message.time.clone()),
         )
+        .children(
+            badges
+                .enumerate()
+                .map(|(index, badge)| render_badge(message, index, badge)),
+        )
         .child(author)
         .when(!message.action, |row| row.child(div().mr_1().child(":")))
         .when(message.action, |row| row.child(div().mr_1()));
@@ -87,6 +110,20 @@ fn render_message(message: &ChatMessage, theme: &Theme, window: &Window) -> impl
     }
 
     row
+}
+
+fn render_badge(message: &ChatMessage, index: usize, badge: &Badge) -> impl IntoElement {
+    div()
+        .id(ElementId::NamedInteger(
+            format!("{}:badge", message.id).into(),
+            index as u64,
+        ))
+        .h(LINE_HEIGHT)
+        .mr_1()
+        .flex()
+        .items_center()
+        .tooltip(tooltip::text(badge.title.clone()))
+        .child(img(badge.image_url.clone()).size(BADGE_SIZE))
 }
 
 /// Splits text into words, each keeping the whitespace after it, so a row of

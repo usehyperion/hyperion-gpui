@@ -2,8 +2,10 @@ use std::collections::HashMap;
 
 use gpui_kit::*;
 
+use crate::badge::{self, GlobalBadges};
 use crate::chat::Chat;
 use crate::chat_view::ChatView;
+use crate::gql::Gql;
 use crate::irc::ServerMessage;
 use crate::session::{Session, SessionEvent};
 
@@ -13,12 +15,21 @@ pub struct Workspace {
     chats: HashMap<String, Entity<Chat>>,
     active: Option<Entity<ChatView>>,
     _subscriptions: Vec<Subscription>,
+    _global_badges: Task<()>,
 }
 
 impl Workspace {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let gql = cx.global::<Gql>().clone();
+
+        let global_badges = cx.spawn(async move |_, cx| match badge::fetch_global(&gql).await {
+            Ok(badges) => cx.update(|cx| cx.set_global(GlobalBadges(badges))),
+            Err(err) => tracing::error!("Failed to load the global badges: {err:#}"),
+        });
+
         let mut this = Self {
             _subscriptions: vec![cx.subscribe(&session, Self::on_session_event)],
+            _global_badges: global_badges,
             session,
             chats: HashMap::new(),
             active: None,
@@ -66,6 +77,7 @@ impl Workspace {
 
         let channel = match &**message {
             ServerMessage::Privmsg(message) => &message.channel_login,
+            ServerMessage::RoomState(state) => &state.channel_login,
             _ => return,
         };
 

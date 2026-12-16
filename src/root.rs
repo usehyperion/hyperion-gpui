@@ -1,6 +1,10 @@
 use gpui_kit::*;
 
+/// Styles the gpui-kit components we use, such as the chat's jump button.
+use gpui_kit::component::Theme as KitTheme;
+
 use crate::auth;
+use crate::gql::Gql;
 use crate::http::Http;
 use crate::login::{LoggedIn, LoginView};
 use crate::session::Session;
@@ -37,10 +41,15 @@ impl Root {
             .ok();
         });
 
+        KitTheme::sync_system_appearance(Some(window), cx);
+
         Self {
             state: State::Restoring,
             _restore: restore,
-            _subscriptions: vec![cx.observe_window_appearance(window, |_, _, cx| cx.notify())],
+            _subscriptions: vec![cx.observe_window_appearance(window, |_, window, cx| {
+                KitTheme::sync_system_appearance(Some(window), cx);
+                cx.notify();
+            })],
         }
     }
 
@@ -65,6 +74,9 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let http = cx.global::<Http>().clone();
+        cx.set_global(Gql::new(http, &credentials));
+
         let session = cx.new(|cx| Session::new(credentials, cx));
         let workspace = cx.new(|cx| Workspace::new(session, window, cx));
 

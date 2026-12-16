@@ -9,11 +9,13 @@ use crate::root::Root;
 
 mod assets;
 mod auth;
+mod badge;
 mod chat;
 mod chat_view;
 mod cheermote;
 mod color;
 mod emote;
+mod gql;
 mod http;
 mod irc;
 mod login;

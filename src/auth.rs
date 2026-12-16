@@ -15,7 +15,7 @@ use crate::http::{self, Http};
 const APP_ID: &str = "com.hyperion.gpui";
 
 /// The public client id Twitch uses.
-const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+pub const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const LOGIN_URL: &str = "https://www.twitch.tv/login";
 
 /// Without www, since the auth-token cookie is set for .twitch.tv

@@ -7,11 +7,13 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 
+use crate::badge::{self, Badges};
 use crate::cheermote::Cheermote;
 use crate::color;
 use crate::emote::Emote;
+use crate::gql::Gql;
 use crate::http::Http;
-use crate::irc::message::PrivmsgMessage;
+use crate::irc::message::{Badge as IrcBadge, PrivmsgMessage};
 use crate::irc::{self, ServerMessage};
 use crate::message::parse::{self, Fragment, Node, Resolver};
 
@@ -31,6 +33,7 @@ pub struct ChatMessage {
     pub author: SharedString,
     /// `None` when the author hasn't picked a color.
     pub color: Option<Hsla>,
+    pub badges: Vec<IrcBadge>,
     /// Sent with `/me`, which shows the whole message in the author's color.
     pub action: bool,
     pub nodes: Vec<Node>,
@@ -48,6 +51,7 @@ impl ChatMessage {
             time: local_time(message.server_timestamp),
             author: author_name(&message.sender.name, &message.sender.login).into(),
             color: message.name_color.as_deref().and_then(color::parse_hex),
+            badges: message.badges.clone(),
             action: message.is_action,
             nodes: parse::parse(&fragments, &message.emotes, resolver),
         }
@@ -79,11 +83,15 @@ fn local_time(millis: u64) -> SharedString {
 /// A channel's chat messages.
 pub struct Chat {
     login: String,
+    /// Known once the channel's ROOMSTATE arrives.
+    channel_id: Option<String>,
     messages: Vec<ChatMessage>,
     scroller: Entity<MessageScrollerState>,
+    badges: Badges,
     emotes: HashMap<String, Arc<Emote>>,
     cheermotes: HashMap<String, Cheermote>,
     _history: Task<()>,
+    _badges: Option<Task<()>>,
 }
 
 impl Resolver for Chat {
@@ -120,11 +128,14 @@ impl Chat {
 
         Self {
             login,
+            channel_id: None,
             messages: Vec::new(),
             scroller,
+            badges: Badges::default(),
             emotes: HashMap::new(),
             cheermotes: HashMap::new(),
             _history: history,
+            _badges: None,
         }
     }
 
@@ -140,7 +151,19 @@ impl Chat {
         &self.scroller
     }
 
+    /// The channel's own badges, which take precedence over global ones.
+    pub fn badges(&self) -> &Badges {
+        &self.badges
+    }
+
     pub fn handle(&mut self, message: &ServerMessage, cx: &mut Context<Self>) {
+        if let ServerMessage::RoomState(state) = message
+            && self.channel_id.is_none()
+        {
+            self.channel_id = Some(state.channel_id.clone());
+            self.load_badges(state.channel_id.clone(), cx);
+        }
+
         if let ServerMessage::Privmsg(message) = message {
             let message = ChatMessage::from_privmsg(message, self);
 
@@ -174,6 +197,26 @@ impl Chat {
             .update(cx, |scroller, cx| scroller.prepend(count, cx));
         self.trim(cx);
         cx.notify();
+    }
+
+    fn load_badges(&mut self, channel_id: String, cx: &mut Context<Self>) {
+        let gql = cx.global::<Gql>().clone();
+
+        self._badges =
+            Some(cx.spawn(
+                async move |this, cx| match badge::fetch_channel(&gql, &channel_id).await {
+                    Ok(badges) => {
+                        this.update(cx, |this, cx| {
+                            this.badges = badges;
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                    Err(err) => {
+                        tracing::error!("Failed to load the badges of {channel_id}: {err:#}")
+                    }
+                },
+            ));
     }
 
     fn trim(&mut self, cx: &mut Context<Self>) {
