@@ -1,0 +1,225 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::*;
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+
+use crate::cheermote::Cheermote;
+use crate::color;
+use crate::emote::Emote;
+use crate::http::Http;
+use crate::irc::message::PrivmsgMessage;
+use crate::irc::{self, ServerMessage};
+use crate::message::parse::{self, Fragment, Node, Resolver};
+
+const MAX_MESSAGES: usize = 2000;
+
+/// How many messages past the limit are removed at once, so that a busy chat
+/// isn't trimmed on every message.
+const TRIM_BATCH: usize = 100;
+
+const RECENT_MESSAGES_URL: &str = "https://recent-messages.robotty.de/api/v2/recent-messages";
+const RECENT_MESSAGES_LIMIT: u32 = 250;
+
+pub struct ChatMessage {
+    pub id: String,
+    /// The local time it was sent, as shown next to it.
+    pub time: SharedString,
+    pub author: SharedString,
+    /// `None` when the author hasn't picked a color.
+    pub color: Option<Hsla>,
+    /// Sent with `/me`, which shows the whole message in the author's color.
+    pub action: bool,
+    pub nodes: Vec<Node>,
+}
+
+impl ChatMessage {
+    fn from_privmsg(message: &PrivmsgMessage, resolver: &impl Resolver) -> Self {
+        let fragments = [Fragment {
+            text: &message.message_text,
+            marked: false,
+        }];
+
+        Self {
+            id: message.message_id.clone(),
+            time: local_time(message.server_timestamp),
+            author: author_name(&message.sender.name, &message.sender.login).into(),
+            color: message.name_color.as_deref().and_then(color::parse_hex),
+            action: message.is_action,
+            nodes: parse::parse(&fragments, &message.emotes, resolver),
+        }
+    }
+}
+
+/// Shows the login too when the display name is localized, since it can't be
+/// typed to mention them.
+fn author_name(name: &str, login: &str) -> String {
+    if name.eq_ignore_ascii_case(login) {
+        name.to_owned()
+    } else {
+        format!("{name} ({login})")
+    }
+}
+
+fn local_time(millis: u64) -> SharedString {
+    let Ok(timestamp) = Timestamp::from_millisecond(millis as i64) else {
+        return SharedString::default();
+    };
+
+    timestamp
+        .to_zoned(TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+        .into()
+}
+
+/// A channel's chat messages.
+pub struct Chat {
+    login: String,
+    messages: Vec<ChatMessage>,
+    scroller: Entity<MessageScrollerState>,
+    emotes: HashMap<String, Arc<Emote>>,
+    cheermotes: HashMap<String, Cheermote>,
+    _history: Task<()>,
+}
+
+impl Resolver for Chat {
+    fn emote(&self, name: &str) -> Option<Arc<Emote>> {
+        self.emotes.get(name).cloned()
+    }
+
+    fn cheermote(&self, prefix: &str) -> Option<&Cheermote> {
+        self.cheermotes.get(prefix)
+    }
+}
+
+impl Chat {
+    pub fn new(login: String, cx: &mut Context<Self>) -> Self {
+        let scroller =
+            cx.new(|cx| MessageScrollerState::new(0, cx).with_alignment(ListAlignment::Bottom));
+
+        let history = cx.spawn({
+            let login = login.clone();
+
+            async move |this, cx| {
+                let http = cx.update(|cx| cx.global::<Http>().clone());
+
+                match fetch_recent_messages(&http, &login).await {
+                    Ok(messages) => {
+                        this.update(cx, |this, cx| this.prepend(&messages, cx)).ok();
+                    }
+                    Err(err) => {
+                        tracing::error!("Failed to load recent messages for {login}: {err:#}");
+                    }
+                }
+            }
+        });
+
+        Self {
+            login,
+            messages: Vec::new(),
+            scroller,
+            emotes: HashMap::new(),
+            cheermotes: HashMap::new(),
+            _history: history,
+        }
+    }
+
+    pub fn login(&self) -> &str {
+        &self.login
+    }
+
+    pub fn messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
+    pub fn scroller(&self) -> &Entity<MessageScrollerState> {
+        &self.scroller
+    }
+
+    pub fn handle(&mut self, message: &ServerMessage, cx: &mut Context<Self>) {
+        if let ServerMessage::Privmsg(message) = message {
+            let message = ChatMessage::from_privmsg(message, self);
+
+            self.messages.push(message);
+            self.scroller
+                .update(cx, |scroller, cx| scroller.append(1, cx));
+            self.trim(cx);
+            cx.notify();
+        }
+    }
+
+    /// Puts messages sent before the chat was joined above the ones received
+    /// since, skipping any received in both.
+    fn prepend(&mut self, recent: &[ServerMessage], cx: &mut Context<Self>) {
+        let received_since = self.messages.first().map(|message| message.id.as_str());
+
+        let earlier: Vec<ChatMessage> = recent
+            .iter()
+            .filter_map(|message| match message {
+                ServerMessage::Privmsg(message) => Some(message),
+                _ => None,
+            })
+            .take_while(|message| Some(message.message_id.as_str()) != received_since)
+            .map(|message| ChatMessage::from_privmsg(message, self))
+            .collect();
+
+        let count = earlier.len();
+
+        self.messages.splice(0..0, earlier);
+        self.scroller
+            .update(cx, |scroller, cx| scroller.prepend(count, cx));
+        self.trim(cx);
+        cx.notify();
+    }
+
+    fn trim(&mut self, cx: &mut Context<Self>) {
+        if self.messages.len() <= MAX_MESSAGES {
+            return;
+        }
+
+        let removed = self.messages.len() - MAX_MESSAGES + TRIM_BATCH;
+
+        self.messages.drain(..removed);
+        self.scroller
+            .update(cx, |scroller, cx| scroller.splice(0..removed, 0, cx));
+    }
+}
+
+#[derive(Deserialize)]
+struct RecentMessages {
+    #[serde(default)]
+    messages: Vec<String>,
+}
+
+async fn fetch_recent_messages(http: &Http, login: &str) -> anyhow::Result<Vec<ServerMessage>> {
+    let url = format!("{RECENT_MESSAGES_URL}/{login}?limit={RECENT_MESSAGES_LIMIT}");
+    let response: RecentMessages = http.get_json(url).await?;
+
+    tracing::info!("Fetched {} recent messages", response.messages.len());
+
+    Ok(response
+        .messages
+        .iter()
+        .filter_map(|line| irc::parse_line(line))
+        .filter(irc::handled)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::author_name;
+
+    #[test]
+    fn shows_the_login_next_to_localized_names() {
+        assert_eq!(author_name("アリス", "alice"), "アリス (alice)");
+    }
+
+    #[test]
+    fn shows_names_that_only_differ_in_case_once() {
+        assert_eq!(author_name("Alice", "alice"), "Alice");
+    }
+}

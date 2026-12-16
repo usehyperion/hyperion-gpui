@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use anyhow::Result;
 use gpui_kit::{AssetSource, SharedString};
 
+/// The app's own assets, falling back to the icons gpui-kit's components draw.
 pub struct Assets;
 
 impl AssetSource for Assets {
@@ -10,13 +11,13 @@ impl AssetSource for Assets {
         let bytes: &'static [u8] = match path {
             "logo.svg" => include_bytes!("../assets/logo.svg"),
             "icons/twitch.svg" => include_bytes!("../assets/icons/twitch.svg"),
-            _ => return Ok(None),
+            _ => return gpui_kit::assets::Assets.load(path),
         };
 
         Ok(Some(Cow::Borrowed(bytes)))
     }
 
-    fn list(&self, _: &str) -> Result<Vec<SharedString>> {
-        Ok(Vec::new())
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
     }
 }

@@ -1,0 +1,82 @@
+use std::collections::HashMap;
+
+use gpui_kit::*;
+
+use crate::chat::Chat;
+use crate::chat_view::ChatView;
+use crate::irc::ServerMessage;
+use crate::session::{Session, SessionEvent};
+
+/// The logged in app: the joined channels and the one being shown.
+pub struct Workspace {
+    session: Entity<Session>,
+    chats: HashMap<String, Entity<Chat>>,
+    active: Option<Entity<ChatView>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Workspace {
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            _subscriptions: vec![cx.subscribe(&session, Self::on_session_event)],
+            session,
+            chats: HashMap::new(),
+            active: None,
+        };
+
+        // TODO: remove once ui is added
+        if let Ok(channels) = std::env::var("HYPERION_JOIN") {
+            for login in channels.split(',').map(str::trim).filter(|l| !l.is_empty()) {
+                this.join(login.to_lowercase(), window, cx);
+            }
+        }
+
+        this
+    }
+
+    fn join(&mut self, login: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chats.contains_key(&login) {
+            return;
+        }
+
+        self.session.read(cx).join(&login);
+
+        let chat = cx.new(|cx| Chat::new(login.clone(), cx));
+
+        if self.active.is_none() {
+            let chat = chat.clone();
+            self.active = Some(cx.new(|cx| ChatView::new(chat, window, cx)));
+        }
+
+        self.chats.insert(login, chat);
+        cx.notify();
+    }
+
+    fn on_session_event(
+        &mut self,
+        _: Entity<Session>,
+        event: &SessionEvent,
+        cx: &mut Context<Self>,
+    ) {
+        tracing::trace!(?event, "Session event");
+
+        let SessionEvent::Irc(message) = event else {
+            return;
+        };
+
+        let channel = match &**message {
+            ServerMessage::Privmsg(message) => &message.channel_login,
+            _ => return,
+        };
+
+        if let Some(chat) = self.chats.get(channel) {
+            chat.update(cx, |chat, cx| chat.handle(message, cx));
+        }
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().children(self.active.clone())
+    }
+}

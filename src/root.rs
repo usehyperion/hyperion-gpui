@@ -2,13 +2,14 @@ use gpui_kit::*;
 
 use crate::auth;
 use crate::login::{LoggedIn, LoginView};
-use crate::session::{Session, SessionEvent};
+use crate::session::Session;
 use crate::theme::Theme;
+use crate::workspace::Workspace;
 
 enum State {
     Restoring,
     LoggedOut(Entity<LoginView>),
-    LoggedIn(Entity<Session>),
+    LoggedIn(Entity<Workspace>),
 }
 
 /// The main window's view, which shows the login until there is a session.
@@ -30,7 +31,7 @@ impl Root {
                 });
 
             this.update_in(cx, |this, window, cx| match credentials {
-                Some(credentials) => this.start_session(credentials, cx),
+                Some(credentials) => this.start_session(credentials, window, cx),
                 None => this.show_login(window, cx),
             })
             .ok();
@@ -46,47 +47,41 @@ impl Root {
     fn show_login(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let login = cx.new(|cx| LoginView::new(window, cx));
 
-        self._subscriptions
-            .push(cx.subscribe(&login, |this, _, LoggedIn(credentials), cx| {
-                this.start_session(credentials.clone(), cx);
-            }));
+        self._subscriptions.push(cx.subscribe_in(
+            &login,
+            window,
+            |this, _, LoggedIn(credentials), window, cx| {
+                this.start_session(credentials.clone(), window, cx);
+            },
+        ));
 
         self.state = State::LoggedOut(login);
         cx.notify();
     }
 
-    fn start_session(&mut self, credentials: auth::Credentials, cx: &mut Context<Self>) {
+    fn start_session(
+        &mut self,
+        credentials: auth::Credentials,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let session = cx.new(|cx| Session::new(credentials, cx));
+        let workspace = cx.new(|cx| Workspace::new(session, window, cx));
 
-        self._subscriptions
-            .push(cx.subscribe(&session, |_, _, event: &SessionEvent, _| {
-                tracing::debug!(?event, "Session event");
-            }));
-
-        // TODO: remove once ui is added
-        if let Ok(channels) = std::env::var("HYPERION_JOIN") {
-            for login in channels.split(',').map(str::trim).filter(|l| !l.is_empty()) {
-                session.read(cx).join(login);
-            }
-        }
-
-        self.state = State::LoggedIn(session);
+        self.state = State::LoggedIn(workspace);
         cx.notify();
     }
 }
 
 impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::for_appearance(window.appearance());
         let base = div().size_full().bg(theme.surface).text_color(theme.fg);
 
         match &self.state {
             State::Restoring => base,
             State::LoggedOut(login) => base.child(login.clone()),
-            State::LoggedIn(session) => base.flex().items_center().justify_center().child(format!(
-                "Signed in as {}",
-                session.read(cx).credentials().login
-            )),
+            State::LoggedIn(workspace) => base.child(workspace.clone()),
         }
     }
 }

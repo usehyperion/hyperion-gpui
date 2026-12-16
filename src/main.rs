@@ -1,13 +1,20 @@
+use std::sync::Arc;
+
 use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
 
 use crate::assets::Assets;
+use crate::http::Http;
 use crate::root::Root;
 
 mod assets;
 mod auth;
+mod chat;
+mod chat_view;
 mod cheermote;
+mod color;
 mod emote;
+mod http;
 mod irc;
 mod login;
 mod message;
@@ -16,6 +23,7 @@ mod root;
 mod session;
 mod theme;
 mod ui;
+mod workspace;
 mod ws;
 
 fn init_tracing() {
@@ -32,18 +40,24 @@ fn main() {
         .install_default()
         .expect("Failed to install rustls crypto provider");
 
-    application().with_assets(Assets).run(|cx| {
-        gpui_kit::init(cx);
+    let http = Http::new().expect("Failed to create the HTTP client");
 
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Hyperion".into()),
+    application()
+        .with_assets(Assets)
+        .with_http_client(Arc::new(http.clone()))
+        .run(|cx| {
+            gpui_kit::init(cx);
+            cx.set_global(http);
+
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Hyperion".into()),
+                    ..Default::default()
+                }),
                 ..Default::default()
-            }),
-            ..Default::default()
-        };
+            };
 
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(window, cx)))
-            .detach_and_log_err(cx);
-    })
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(window, cx)))
+                .detach_and_log_err(cx);
+        })
 }

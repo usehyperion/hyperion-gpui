@@ -70,10 +70,6 @@ impl Session {
         }
     }
 
-    pub fn credentials(&self) -> &Credentials {
-        &self.credentials
-    }
-
     pub fn join(&self, login: &str) {
         tracing::info!("Joining {login}");
         self.irc.join(login.to_owned());
