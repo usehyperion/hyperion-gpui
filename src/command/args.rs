@@ -2,6 +2,8 @@ use std::collections::HashMap;
 
 use anyhow::{Result, bail};
 
+use crate::format::thousands;
+
 /// A positional argument of a command.
 pub struct Arg {
     pub name: &'static str,
@@ -275,21 +277,6 @@ fn describe(seconds: u64) -> (u64, Unit) {
 fn plural(value: u64, unit: Unit) -> String {
     let s = if value == 1 { "" } else { "s" };
     format!("{} {}{s}", thousands(value), unit.name())
-}
-
-fn thousands(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::new();
-
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-
-        out.push(digit);
-    }
-
-    out
 }
 
 impl Arg {

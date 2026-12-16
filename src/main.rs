@@ -12,6 +12,7 @@ mod assets;
 mod auth;
 mod badge;
 mod cache;
+mod channel;
 mod chat;
 mod chat_input;
 mod chat_view;
@@ -20,9 +21,11 @@ mod color;
 mod command;
 mod completer;
 mod emote;
+mod format;
 mod gql;
 mod http;
 mod irc;
+mod join_dialog;
 mod login;
 mod message;
 mod pubsub;
@@ -69,6 +72,8 @@ fn main() {
         .run(|cx| {
             gpui_kit::init(cx);
             chat_input::init(cx);
+            join_dialog::init(cx);
+            workspace::init(cx);
             cx.set_global(cache);
             cx.set_global(http);
 
