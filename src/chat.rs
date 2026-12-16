@@ -7,7 +7,8 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 
-use crate::badge::{self, Badges};
+use crate::badge::{self, Badge, Badges};
+use crate::cache::Cache;
 use crate::cheermote::Cheermote;
 use crate::color;
 use crate::emote::Emote;
@@ -201,22 +202,24 @@ impl Chat {
 
     fn load_badges(&mut self, channel_id: String, cx: &mut Context<Self>) {
         let gql = cx.global::<Gql>().clone();
+        let cache = cx.global::<Cache>().clone();
 
-        self._badges =
-            Some(cx.spawn(
-                async move |this, cx| match badge::fetch_channel(&gql, &channel_id).await {
-                    Ok(badges) => {
-                        this.update(cx, |this, cx| {
-                            this.badges = badges;
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                    Err(err) => {
-                        tracing::error!("Failed to load the badges of {channel_id}: {err:#}")
-                    }
-                },
-            ));
+        self._badges = Some(cx.spawn(async move |this, cx| {
+            let key = format!("badges:{channel_id}");
+            let fetch = || badge::fetch_channel(&gql, &channel_id);
+
+            let loaded = cache.revalidate(&key, fetch, |badges: Vec<Badge>| {
+                this.update(cx, |this, cx| {
+                    this.badges = badges.into_iter().collect();
+                    cx.notify();
+                })
+                .ok();
+            });
+
+            if let Err(err) = loaded.await {
+                tracing::error!("Failed to load the badges of {channel_id}: {err:#}");
+            }
+        }));
     }
 
     fn trim(&mut self, cx: &mut Context<Self>) {

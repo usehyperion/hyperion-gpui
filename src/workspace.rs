@@ -2,7 +2,8 @@ use std::collections::HashMap;
 
 use gpui_kit::*;
 
-use crate::badge::{self, GlobalBadges};
+use crate::badge::{self, Badge, GlobalBadges};
+use crate::cache::Cache;
 use crate::chat::Chat;
 use crate::chat_view::ChatView;
 use crate::gql::Gql;
@@ -21,10 +22,18 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let gql = cx.global::<Gql>().clone();
+        let cache = cx.global::<Cache>().clone();
 
-        let global_badges = cx.spawn(async move |_, cx| match badge::fetch_global(&gql).await {
-            Ok(badges) => cx.update(|cx| cx.set_global(GlobalBadges(badges))),
-            Err(err) => tracing::error!("Failed to load the global badges: {err:#}"),
+        let global_badges = cx.spawn(async move |_, cx| {
+            let fetch = || badge::fetch_global(&gql);
+
+            let loaded = cache.revalidate("badges:global", fetch, |badges: Vec<Badge>| {
+                cx.update(|cx| cx.set_global(GlobalBadges(badges.into_iter().collect())));
+            });
+
+            if let Err(err) = loaded.await {
+                tracing::error!("Failed to load the global badges: {err:#}");
+            }
         });
 
         let mut this = Self {

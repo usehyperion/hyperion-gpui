@@ -4,12 +4,14 @@ use gpui_kit::*;
 use tracing_subscriber::EnvFilter;
 
 use crate::assets::Assets;
+use crate::cache::Cache;
 use crate::http::Http;
 use crate::root::Root;
 
 mod assets;
 mod auth;
 mod badge;
+mod cache;
 mod chat;
 mod chat_view;
 mod cheermote;
@@ -35,6 +37,19 @@ fn init_tracing() {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
+fn open_cache() -> Cache {
+    let Some(dir) = dirs::cache_dir().map(|dir| dir.join(auth::APP_ID)) else {
+        tracing::error!("No cache directory, keeping the cache in memory");
+        return Cache::in_memory();
+    };
+
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        tracing::error!(%error, "Failed to create the cache directory");
+    }
+
+    Cache::open(&dir.join("cache.db"))
+}
+
 fn main() {
     init_tracing();
 
@@ -42,13 +57,15 @@ fn main() {
         .install_default()
         .expect("Failed to install rustls crypto provider");
 
-    let http = Http::new().expect("Failed to create the HTTP client");
+    let cache = open_cache();
+    let http = Http::new(cache.clone()).expect("Failed to create the HTTP client");
 
     application()
         .with_assets(Assets)
         .with_http_client(Arc::new(http.clone()))
         .run(|cx| {
             gpui_kit::init(cx);
+            cx.set_global(cache);
             cx.set_global(http);
 
             let options = WindowOptions {

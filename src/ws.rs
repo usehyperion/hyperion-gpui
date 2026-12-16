@@ -15,7 +15,7 @@ use smol::future::FutureExt as _;
 pub type WsError = Box<tungstenite::Error>;
 
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(120);
+const MAX_BACKOFF: Duration = Duration::from_mins(2);
 
 /// Exponential backoff between reconnect attempts, doubling after each failed
 /// attempt up to a cap.

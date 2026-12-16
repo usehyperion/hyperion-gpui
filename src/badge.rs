@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use gpui_kit::Global;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::gql::Gql;
 
 const BADGE_FIELDS: &str = "setID version title description imageURL(size: QUADRUPLE)";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Badge {
     #[serde(rename = "setID")]
     pub set_id: String,
@@ -50,7 +50,7 @@ pub struct GlobalBadges(pub Badges);
 
 impl Global for GlobalBadges {}
 
-pub async fn fetch_global(gql: &Gql) -> Result<Badges> {
+pub async fn fetch_global(gql: &Gql) -> Result<Vec<Badge>> {
     #[derive(Deserialize)]
     struct Data {
         badges: Option<Vec<Option<Badge>>>,
@@ -63,7 +63,7 @@ pub async fn fetch_global(gql: &Gql) -> Result<Badges> {
 }
 
 /// The badges a channel gives its subscribers and cheerers.
-pub async fn fetch_channel(gql: &Gql, channel_id: &str) -> Result<Badges> {
+pub async fn fetch_channel(gql: &Gql, channel_id: &str) -> Result<Vec<Badge>> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct User {

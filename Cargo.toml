@@ -28,6 +28,8 @@ tokio = { version = "1", features = ["rt-multi-thread"] }
 gpui_http_client = "0.3.0"
 bytes = "1"
 jiff = "0.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+zstd = { version = "0.14", default-features = false }
 
 [features]
 # Lets the running app be driven and screenshotted, see gpui_kit::driver

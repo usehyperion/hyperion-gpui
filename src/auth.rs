@@ -12,7 +12,7 @@ use wry::{PageLoadEvent, WebViewBuilder};
 
 use crate::http::{self, Http};
 
-const APP_ID: &str = "com.hyperion.gpui";
+pub const APP_ID: &str = "com.hyperion.gpui";
 
 /// The public client id Twitch uses.
 pub const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";

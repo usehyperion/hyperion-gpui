@@ -6,8 +6,10 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui_kit::Global;
 use http_client::http::HeaderValue;
-use http_client::{AsyncBody, HttpClient, Inner, Request, Response, Url};
+use http_client::{AsyncBody, HttpClient, Inner, Method, Request, Response, Url};
 use serde::de::DeserializeOwned;
+
+use crate::cache::{self, Cache};
 
 /// reqwest needs a tokio runtime, which gets a thread of its own so the rest
 /// of the app can stay on smol.
@@ -26,14 +28,18 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Clone)]
 pub struct Http {
     client: reqwest::Client,
+    cache: Cache,
 }
 
 impl Global for Http {}
 
 impl Http {
-    pub fn new() -> Result<Self> {
+    /// GET responses for GPUI, which are emote and badge images, are kept in
+    /// `cache`. Their URLs point at fixed images, so they're never refetched.
+    pub fn new(cache: Cache) -> Result<Self> {
         Ok(Self {
             client: reqwest::Client::builder().timeout(TIMEOUT).build()?,
+            cache,
         })
     }
 
@@ -67,9 +73,17 @@ impl HttpClient for Http {
 
     fn send(&self, request: Request<AsyncBody>) -> BoxFuture<'static, Result<Response<AsyncBody>>> {
         let client = self.client.clone();
+        let cache = self.cache.clone();
 
         async move {
             let (parts, body) = request.into_parts();
+            let key = (parts.method == Method::GET).then(|| format!("http:{}", parts.uri));
+
+            if let Some(key) = &key
+                && let Some(bytes) = cache.get(key.clone()).await
+            {
+                return Ok(Response::new(AsyncBody::from_bytes(bytes.into())));
+            }
 
             let body = match body.0 {
                 Inner::Empty => None,
@@ -93,6 +107,12 @@ impl HttpClient for Http {
                 anyhow::Ok((status, headers, response.bytes().await?))
             })
             .await?;
+
+            if let Some(key) = key
+                && status.is_success()
+            {
+                cache.set(key, bytes.to_vec(), cache::TTL).await;
+            }
 
             let mut response = Response::new(AsyncBody::from_bytes(bytes));
             *response.status_mut() = status;
